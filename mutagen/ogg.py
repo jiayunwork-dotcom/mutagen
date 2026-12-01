@@ -204,7 +204,7 @@ class OggPage(object):
         doc="This is the last page of a logical bitstream.")
 
     @staticmethod
-    def renumber(fileobj, serial, start):
+    def renumber(fileobj, serial, start, stop_at_last=False):
         """Renumber pages belonging to a specified logical stream.
 
         fileobj must be opened with mode r+b or w+b.
@@ -217,6 +217,11 @@ class OggPage(object):
         will be numbered. No adjustment will be made to the data in
         the pages nor the granule position; only the page number, and
         so also the CRC.
+
+        If 'stop_at_last' is true, renumbering stops after the first
+        page with the EOS ('last') flag set for 'serial'. This keeps
+        the renumbering scoped to a single BOS..EOS segment when the
+        same serial number is reused by a later segment.
 
         If an error occurs (e.g. non-Ogg data is found), fileobj will
         be left pointing to the place in the stream the error occurred,
@@ -241,6 +246,8 @@ class OggPage(object):
             fileobj.write(page.write())
             fileobj.seek(page.offset + page.size, 0)
             number += 1
+            if stop_at_last and page.last:
+                break
 
     @staticmethod
     def to_packets(pages, strict=False):
@@ -374,7 +381,8 @@ class OggPage(object):
         return pages
 
     @classmethod
-    def replace(cls, fileobj, old_pages, new_pages):
+    def replace(cls, fileobj, old_pages, new_pages,
+                renumber_stop_at_last=False):
         """Replace old_pages with new_pages within fileobj.
 
         old_pages must have come from reading fileobj originally.
@@ -384,6 +392,11 @@ class OggPage(object):
 
         fileobj will be resized and pages renumbered as necessary. As
         such, it must be opened r+b or w+b.
+
+        If 'renumber_stop_at_last' is true, any renumbering of pages
+        after the replaced region is limited to the BOS..EOS segment
+        the old pages belong to; pages of a later segment reusing the
+        same serial are left untouched.
         """
 
         if not len(old_pages) or not len(new_pages):
@@ -435,7 +448,8 @@ class OggPage(object):
             fileobj.seek(new_data_end, 0)
             serial = new_pages[-1].serial
             sequence = new_pages[-1].sequence + 1
-            cls.renumber(fileobj, serial, sequence)
+            cls.renumber(fileobj, serial, sequence,
+                         stop_at_last=renumber_stop_at_last)
 
     @staticmethod
     def find_last(fileobj, serial, finishing=False):
@@ -499,6 +513,210 @@ class OggPage(object):
             return best_page
         except EOFError:
             return best_page
+
+
+class OggSegment(object):
+    """A single logical stream segment (one BOS..EOS occurrence).
+
+    A segment consists of all pages with the same serial number from
+    the page carrying the BOS flag (``first``) through the page
+    carrying the EOS flag (``last``), both pages included. Pages of
+    other serial numbers may be interleaved in between.
+
+    After a segment reached its EOS page the same serial number may be
+    reused for a new segment; each reuse gets a higher ``occurrence``
+    number (counted per serial in BOS order).
+
+    Attributes:
+        serial (`int`): the logical stream serial number
+        occurrence (`int`): 1-based index among BOS pages with the
+            same serial, in file order
+        bos (`OggPage` or `None`): the BOS page
+        eos (`OggPage` or `None`): the EOS page, or `None` if the
+            segment has not finished
+        pages (list[`OggPage`]): pages assigned to this segment in
+            file order; only populated when the tracker was created
+            with ``keep_pages=True``
+        start_offset (`int`): file offset of the BOS page
+        end_offset (`int`): file offset just past the EOS page
+    """
+
+    def __init__(self, serial, occurrence):
+        self.serial = serial
+        self.occurrence = occurrence
+        self.bos = None
+        self.eos = None
+        self.pages = []
+        self.start_offset = -1
+        self.end_offset = -1
+
+    @property
+    def complete(self):
+        """True if the segment's EOS page was seen."""
+        return self.eos is not None
+
+    def __repr__(self):
+        return "<%s serial=%r occurrence=%d complete=%s>" % (
+            type(self).__name__, self.serial, self.occurrence,
+            self.complete)
+
+
+class OggSegmentTracker(object):
+    """Assign Ogg pages to :class:`OggSegment` objects.
+
+    Feed pages in the order they occur in the file via :meth:`feed`.
+    At most one segment per serial is open at a time.
+
+    Raises:
+        error: if a page has no preceding BOS page for its serial, or
+            if a BOS page for a serial appears while the previous
+            segment of that serial has not yet reached its EOS page
+            (attribution is ambiguous).
+    """
+
+    def __init__(self, keep_pages=False):
+        self.segments = []
+        self._open = {}
+        self._occurrences = {}
+        self._keep_pages = keep_pages
+
+    def feed(self, page):
+        """Assign ``page`` to its segment and return that segment."""
+        serial = page.serial
+
+        if page.first:
+            open_segment = self._open.get(serial)
+            if open_segment is not None:
+                offset = page.offset if page.offset is not None else -1
+                start = (open_segment.start_offset
+                         if open_segment.start_offset is not None else -1)
+                raise error(
+                    "BOS page for serial %d at offset %s starts another "
+                    "segment while the previous segment (occurrence %d, "
+                    "BOS at offset %s) has no EOS page" % (
+                        serial, offset, open_segment.occurrence, start))
+            occurrence = self._occurrences.get(serial, 0) + 1
+            self._occurrences[serial] = occurrence
+            segment = OggSegment(serial, occurrence)
+            segment.bos = page
+            segment.start_offset = page.offset if page.offset is not None \
+                else -1
+            self.segments.append(segment)
+            self._open[serial] = segment
+        else:
+            segment = self._open.get(serial)
+            if segment is None:
+                offset = page.offset if page.offset is not None else -1
+                raise error(
+                    "page with serial %d at offset %s has no preceding "
+                    "BOS page" % (serial, offset))
+
+        if self._keep_pages:
+            segment.pages.append(page)
+
+        if page.last:
+            segment.eos = page
+            segment.end_offset = (page.offset + page.size
+                                  if page.offset is not None else -1)
+            self._open.pop(serial, None)
+
+        return segment
+
+    def finish(self):
+        """Check that every started segment reached EOS.
+
+        Returns the list of segments in BOS order. Raises `error` if
+        one or more segments are still open.
+        """
+        if self._open:
+            segment = sorted(
+                self._open.values(), key=lambda s: s.start_offset)[0]
+            start = segment.start_offset \
+                if segment.start_offset is not None else -1
+            raise error(
+                "logical stream with serial %d (occurrence %d, BOS at "
+                "offset %s) has no EOS page" % (
+                    segment.serial, segment.occurrence, start))
+        return self.segments
+
+
+def parse_segments(fileobj, keep_pages=False):
+    """Read all pages from ``fileobj`` and group them into segments.
+
+    Reading starts at the file object's current position and continues
+    to EOF. Returns the list of :class:`OggSegment` objects in BOS
+    order.
+
+    Raises `error` on malformed pages, pages without a BOS, ambiguous
+    serial reuse or unfinished segments.
+    """
+
+    tracker = OggSegmentTracker(keep_pages=keep_pages)
+    while True:
+        try:
+            page = OggPage(fileobj)
+        except EOFError:
+            break
+        tracker.feed(page)
+    return tracker.finish()
+
+
+class OggSegmentReader(object):
+    """Sequential Ogg page reader with logical-stream attribution.
+
+    Every page read through :meth:`next_page` is fed to an
+    :class:`OggSegmentTracker`, so pages are assigned to BOS..EOS
+    segments and attribution problems raise `error` immediately.
+    ``current_segment`` is the segment the last read page belonged to.
+    """
+
+    def __init__(self, fileobj, tracker=None):
+        self.fileobj = fileobj
+        self.tracker = tracker if tracker is not None else \
+            OggSegmentTracker()
+        self.current_segment = None
+
+    def next_page(self):
+        page = OggPage(self.fileobj)
+        self.current_segment = self.tracker.feed(page)
+        return page
+
+    def find_packet_prefix(self, prefix, segment=None):
+        """Read pages until a page's first packet starts with ``prefix``.
+
+        If ``segment`` is given only pages assigned to that segment are
+        considered. Returns the matching page. EOF propagates as
+        :class:`EOFError`; attribution errors propagate as `error`.
+        """
+        while True:
+            page = self.next_page()
+            if segment is not None and self.current_segment is not segment:
+                continue
+            if page.packets and page.packets[0].startswith(prefix):
+                return page
+
+    def scan_to_end(self, segment):
+        """Read pages until ``segment`` reaches its EOS page or EOF.
+
+        Returns the last page of the segment with a packet finishing
+        on it (granule position != -1), or None if there is no such
+        page. Raises `error` if the segment never reaches EOS or the
+        attribution becomes ambiguous.
+        """
+        last_finishing = None
+        while segment.eos is None:
+            try:
+                page = self.next_page()
+            except EOFError:
+                break
+            if self.current_segment is segment and page.position != -1:
+                last_finishing = page
+
+        if segment.eos is None:
+            raise error(
+                "logical stream with serial %d (occurrence %d) has no "
+                "EOS page" % (segment.serial, segment.occurrence))
+        return last_finishing
 
 
 class OggFileType(FileType):

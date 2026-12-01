@@ -3,6 +3,22 @@
 1.48.0 - UNRELEASED
 -------------------
 
+* Ogg: Logical stream attribution now follows BOS..EOS segments, so a
+  serial number reused by a later chained segment is no longer merged
+  with the first segment. ``OggVorbis`` and ``OggOpus`` read tags and
+  duration from the first matching codec segment and save/delete only
+  modify that segment; renumbering after tag page changes is scoped to
+  the segment while other streams' pages stay byte-for-byte intact.
+  Unfinished or ambiguously attributed target streams raise
+  ``OggVorbisHeaderError``/``OggOpusHeaderError`` before any write
+* moggsplit: Outputs one file per BOS..EOS segment in input order,
+  validates the whole input before delivering files and streams pages
+  without buffering the whole stream. ``--pattern`` supports a new
+  ``%(occurrence)d`` variable (1-based per serial in BOS order); the
+  default names the first segment ``BASE-SERIAL.EXT`` and later
+  same-serial segments ``BASE-SERIAL-OCCURRENCE.EXT``. ``--m3u`` lists
+  the actual file names in BOS order. Invalid inputs exit 1 without
+  leaving output files or a playlist
 * MP3: Add :meth:`mutagen.mp3.MP3.scrub_tags` to remove artist/comment
   values across the ID3v1, ID3v2 and APEv2 tag layers of an MP3 file
 * ID3: ``ID3.save`` and ``EasyID3.save`` gained a keyword-only

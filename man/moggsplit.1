@@ -32,12 +32,34 @@ level margin: \\n[rst2man-indent\\n[rst2man-indent-level]]
 ..
 .SH SYNOPSIS
 .sp
-\fBmoggsplit\fP \fIfilename\fP ...
+\fBmoggsplit\fP [\fIoptions\fP] \fIfilename\fP ...
 .SH DESCRIPTION
 .sp
-\fBmoggsplit\fP splits a multiplexed Ogg stream into separate files. For
-example, it can separate an OGM into separate Ogg DivX and Ogg Vorbis
-streams, or a chained Ogg Vorbis file into two separate files.
+\fBmoggsplit\fP splits a multiplexed or chained Ogg file into one file
+per logical stream segment. For example, it can separate an OGM into
+separate Ogg DivX and Ogg Vorbis streams, or a chained Ogg Vorbis file
+into two separate files.
+.sp
+A logical stream segment runs from the page carrying the BOS flag
+(beginning of stream) of a serial number to the page carrying the EOS
+flag (end of stream) of the same serial; both pages are included.
+Pages of different serial numbers may be interleaved. After a segment
+reached its EOS page, the same serial number may be reused by a later
+segment; each segment of a serial is counted in BOS order and gets an
+occurrence number starting at 1.
+.sp
+Each output file contains the pages of exactly one segment, written in
+the order they appear in the input and with their original bytes. The
+whole input is read and its stream attribution is verified before any
+output file is delivered; pages are copied streaming, so neither the
+input nor a whole stream is buffered in memory.
+.sp
+If the input contains an unfinished segment (a BOS without a matching
+EOS), a page that has no preceding BOS for its serial, an ambiguous
+reuse of a serial (a second BOS before the previous segment reached
+EOS), or output paths that would overlap for the same input,
+\fBmoggsplit\fP exits with status 1. In that case no new files (and no
+playlist) are left for that input and the original file is unchanged.
 .SH OPTIONS
 .INDENT 0.0
 .TP
@@ -47,16 +69,59 @@ Use the supplied extension when generating new files; the default is
 .TP
 .B \-\-pattern
 Use the supplied pattern when generating new files. This is a Python
-keyword format string with three variables, \fIbase\fP for the original
-file\(aqs base name, \fIstream\fP for the stream\(aqs serial number, and ext for
-the extension give by \fB\-\-extension\fP\&.
+keyword format string with the variables \fIbase\fP (the original
+file\(aqs base name without its extension), \fIstream\fP (the segment\(aqs
+serial number), \fIext\fP (the extension given by \fB\-\-extension\fP) and
+\fIoccurrence\fP (the 1-based index of the segment among all BOS pages
+with the same serial number, in input order).
 .sp
-The default is \fB%(base)s\-%(stream)d.%(ext)s\fP\&.
+For example \fB%(base)s\-%(stream)d\-%(occurrence)d.%(ext)s\fP names the
+first segment of a serial \fBBASE\-SERIAL\-1.EXT\fP and a later segment
+reusing the same serial \fBBASE\-SERIAL\-2.EXT\fP\&.
+.sp
+If \fB\-\-pattern\fP is not given, the historical naming is used and
+serial reuse is disambiguated automatically: the first segment of a
+serial is named \fBBASE\-SERIAL.EXT\fP (for example
+\fBalbum\-12345.ogg\fP), while later segments of the same serial are
+named \fBBASE\-SERIAL\-OCCURRENCE.EXT\fP (for example
+\fBalbum\-12345\-2.ogg\fP). With distinct serial numbers every segment
+keeps the original \fBBASE\-SERIAL.EXT\fP name.
 .TP
 .B \-\-m3u
-Generate an m3u playlist along with the newly generated files. Useful
-for large chained Oggs.
+Generate an m3u playlist along with the newly generated files. The
+playlist lists the actual output file names in BOS order (the order in
+which the segments\(aq starting pages appear in the input). Useful for
+large chained Oggs and for files that reuse a serial number.
 .UNINDENT
+.SH EXAMPLES
+.sp
+Split a chained file whose two recordings happen to use the same serial
+number, using the default names:
+.INDENT 0.0
+.INDENT 3.5
+.sp
+.nf
+moggsplit recording.ogg
+# produces recording\-SERIAL.ogg and recording\-SERIAL\-2.ogg
+.fi
+.UNINDENT
+.UNINDENT
+.sp
+Use an explicit pattern with the occurrence number and write a playlist:
+.INDENT 0.0
+.INDENT 3.5
+.sp
+.nf
+moggsplit \-\-pattern \(aq%(base)s\-%(stream)d\-%(occurrence)d.%(ext)s\(aq \\
+    \-\-m3u recording.ogg
+# produces recording\-SERIAL\-1.ogg, recording\-SERIAL\-2.ogg and
+# recording.m3u listing them in BOS order
+.fi
+.UNINDENT
+.UNINDENT
+.SH SEE ALSO
+.sp
+\fBmutagen\-inspect\fP(1), \fBogginfo\fP(1), \fBoggz\-validate\fP(1)
 .SH AUTHOR
 .sp
 Joe Wreschnig

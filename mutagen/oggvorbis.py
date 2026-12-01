@@ -22,7 +22,8 @@ from mutagen import StreamInfo
 from mutagen._vorbis import VCommentDict
 from mutagen._util import get_size, loadfile, convert_error
 from mutagen._tags import PaddingInfo
-from mutagen.ogg import OggPage, OggFileType, error as OggError
+from mutagen.ogg import (
+    OggPage, OggSegmentReader, OggFileType, error as OggError)
 
 
 class error(OggError):
@@ -54,11 +55,17 @@ class OggVorbisInfo(StreamInfo):
     def __init__(self, fileobj):
         """Raises ogg.error, IOError"""
 
-        page = OggPage(fileobj)
+        # Segment-aware reader: pages are attributed to BOS..EOS
+        # segments so a serial number reused by a later chained
+        # segment can't be mistaken for this stream.
+        self._reader = OggSegmentReader(fileobj)
+        try:
+            page = self._reader.find_packet_prefix(b"\x01vorbis")
+        except OggError as e:
+            raise OggVorbisHeaderError(str(e)) from e
+
         if not page.packets:
             raise OggVorbisHeaderError("page has not packets")
-        while not page.packets[0].startswith(b"\x01vorbis"):
-            page = OggPage(fileobj)
         if not page.first:
             raise OggVorbisHeaderError(
                 "page has ID header, but doesn't start a stream")
@@ -70,6 +77,9 @@ class OggVorbisInfo(StreamInfo):
         if self.sample_rate == 0:
             raise OggVorbisHeaderError("sample rate can't be zero")
         self.serial = page.serial
+        # The first Vorbis codec segment (BOS..EOS of this serial
+        # occurrence).
+        self._segment = self._reader.current_segment
 
         max_bitrate = max(0, max_bitrate)
         min_bitrate = max(0, min_bitrate)
@@ -89,7 +99,10 @@ class OggVorbisInfo(StreamInfo):
     def _post_tags(self, fileobj):
         """Raises ogg.error"""
 
-        page = OggPage.find_last(fileobj, self.serial, finishing=True)
+        # Use the last page of *this* segment which ends a packet
+        # (granule position != -1), even if pages of other streams or
+        # a later segment reusing the serial follow.
+        page = self._reader.scan_to_end(self._segment)
         if page is None:
             raise OggVorbisHeaderError
         self.length = page.position / float(self.sample_rate)
@@ -105,8 +118,9 @@ class OggVCommentDict(VCommentDict):
     def __init__(self, fileobj, info):
         pages = []
         complete = False
+        reader = info._reader
         while not complete:
-            page = OggPage(fileobj)
+            page = reader.next_page()
             if page.serial == info.serial:
                 pages.append(page)
                 complete = page.complete or (len(page.packets) > 1)
@@ -117,18 +131,29 @@ class OggVCommentDict(VCommentDict):
     def _inject(self, fileobj, padding_func):
         """Write tag data into the Vorbis comment packet/page."""
 
-        # Find the old pages in the file; we'll need to remove them,
-        # plus grab any stray setup packet data out of them.
+        # Re-resolve the first Vorbis segment. The scan also validates
+        # attribution and that the segment reaches EOS; this happens
+        # before any byte is written so an unfinished or ambiguous
+        # target leaves the original file untouched.
         fileobj.seek(0)
-        page = OggPage(fileobj)
-        while not page.packets[0].startswith(b"\x03vorbis"):
-            page = OggPage(fileobj)
+        info = OggVorbisInfo(fileobj)
+        reader = info._reader
+        segment = info._segment
+
+        # Find the old comment pages in this segment; we'll need to
+        # remove them, plus grab any stray setup packet data out of
+        # them.
+        page = reader.find_packet_prefix(b"\x03vorbis", segment=segment)
 
         old_pages = [page]
         while not (old_pages[-1].complete or len(old_pages[-1].packets) > 1):
-            page = OggPage(fileobj)
+            page = reader.next_page()
             if page.serial == old_pages[0].serial:
                 old_pages.append(page)
+
+        # Confirm the whole target segment is finished and its
+        # attribution is unambiguous before modifying the file.
+        reader.scan_to_end(segment)
 
         packets = OggPage.to_packets(old_pages, strict=False)
 
@@ -143,7 +168,10 @@ class OggVCommentDict(VCommentDict):
         packets[0] = vcomment_data + b"\x00" * new_padding
 
         new_pages = OggPage._from_packets_try_preserve(packets, old_pages)
-        OggPage.replace(fileobj, old_pages, new_pages)
+        # Renumber only the pages of this segment; a later segment
+        # reusing the same serial keeps its page numbers and bytes.
+        OggPage.replace(fileobj, old_pages, new_pages,
+                        renumber_stop_at_last=True)
 
 
 class OggVorbis(OggFileType):
