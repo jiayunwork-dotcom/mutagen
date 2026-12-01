@@ -168,6 +168,75 @@ class TAPEv2ThenID3v1Writer(TAPEWriter):
         pass
 
 
+class TAPEv2PreserveID3v1(TestCase):
+
+    V1 = b"TAG" + b"V1Artist".ljust(30, b"\x00") + b"\x00" * 95
+
+    def setUp(self):
+        self.filename = get_temp_copy(SAMPLE)
+        tag = APEv2()
+        tag["Artist"] = "Joe Wreschnig"
+        tag.save(self.filename)
+        with open(self.filename, "ab") as fileobj:
+            fileobj.write(self.V1)
+
+    def tearDown(self):
+        os.unlink(self.filename)
+
+    def test_new_tag_written_before_trailer(self):
+        size = os.path.getsize(self.filename)
+        APEv2(self.filename).save(preserve_id3v1=True)
+        # ID3v1 trailer is byte identical and still last
+        with open(self.filename, "rb") as fileobj:
+            fileobj.seek(-128, 2)
+            self.assertEqual(fileobj.read(128), self.V1)
+            fileobj.seek(0, 2)
+            self.assertEqual(fileobj.tell(), size)
+        # APE tag sits directly in front of the trailer
+        tag = APEv2(self.filename)
+        self.assertEqual(str(tag["Artist"]), "Joe Wreschnig")
+
+    def test_resave_grows_tag_keeps_trailer(self):
+        tag = APEv2(self.filename)
+        tag["Album"] = "Mutagen tests"
+        tag.save(preserve_id3v1=True)
+        with open(self.filename, "rb") as fileobj:
+            fileobj.seek(-128, 2)
+            self.assertEqual(fileobj.read(128), self.V1)
+        self.assertEqual(
+            sorted(APEv2(self.filename).keys()),
+            ["Album", "Artist"])
+
+    def test_default_save_still_removes_trailer(self):
+        APEv2(self.filename).save()
+        with open(self.filename, "rb") as fileobj:
+            fileobj.seek(0, 2)
+            size = fileobj.tell()
+            fileobj.seek(max(0, size - 128))
+            self.assertNotIn(b"TAG", fileobj.read()[-3:])
+
+    def test_no_trailer_no_creation(self):
+        filename = get_temp_copy(SAMPLE)
+        try:
+            tag = APEv2()
+            tag["Artist"] = "Joe"
+            tag.save(filename, preserve_id3v1=True)
+            with open(filename, "rb") as fileobj:
+                fileobj.seek(0, 2)
+                size = fileobj.tell()
+                fileobj.seek(max(0, size - 128))
+                self.assertNotIn(b"TAG", fileobj.read()[-3:])
+            self.assertIn("Artist", APEv2(filename))
+        finally:
+            os.unlink(filename)
+
+    def test_keyword_only(self):
+        import inspect
+        params = inspect.signature(APEv2.save).parameters
+        self.assertTrue(params["preserve_id3v1"].kind
+                        is inspect.Parameter.KEYWORD_ONLY)
+
+
 class TAPEv2(TestCase):
 
     def setUp(self):

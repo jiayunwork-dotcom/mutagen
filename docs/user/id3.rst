@@ -224,6 +224,24 @@ The following code adds two chapters to a file:
     audio.save()
 
 
+Preserving the ID3v1 tag
+^^^^^^^^^^^^^^^^^^^^^^^^
+
+By default :meth:`ID3.save` rewrites or removes the trailing ID3v1 tag
+from the in-memory frames according to its ``v1`` argument. Pass the
+keyword-only ``preserve_id3v1=True`` to leave an ID3v1 tag that is already
+on disk byte for byte (and never create one if it is missing), even when
+the ID3v2 frames and the ID3v1 trailer would otherwise get out of sync::
+
+    audio = ID3("example.mp3")
+    audio.delall("TPE1")
+    # The on-disk ID3v1 trailer is left untouched; v1 is ignored.
+    audio.save(preserve_id3v1=True)
+
+:meth:`mutagen.apev2.APEv2.save` accepts the same option and then writes
+the new APEv2 tag directly in front of the preserved ID3v1 trailer.
+
+
 Dealing with Frame Uniqueness of ID3 Frames
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 

@@ -35,8 +35,9 @@ from io import BytesIO
 from collections.abc import MutableSequence
 
 from mutagen import Metadata, FileType, StreamInfo
-from mutagen._util import DictMixin, cdata, delete_bytes, total_ordering, \
-    MutagenError, loadfile, convert_error, seek_end, get_size, reraise
+from mutagen._util import DictMixin, cdata, delete_bytes, insert_bytes, \
+    total_ordering, MutagenError, loadfile, convert_error, seek_end, \
+    get_size, reraise
 
 
 def is_valid_apev2_key(key):
@@ -259,6 +260,35 @@ class _CIDictProxy(DictMixin):
         return [self.__casemap.get(key, key) for key in self.__dict.keys()]
 
 
+def _find_trailing_id3v1(fileobj):
+    """Return the absolute offset of a trailing ID3v1 tag or None.
+
+    A "TAG" marker that is the end of an "APETAGEX" APEv2 footer is not
+    mistaken for an ID3v1 tag. The file position is restored.
+
+    Raises IOError.
+    """
+
+    old_pos = fileobj.tell()
+    try:
+        size = get_size(fileobj)
+        if size < 128:
+            return None
+        fileobj.seek(size - 128)
+        if fileobj.read(3) != b"TAG":
+            return None
+        # The last three bytes of an APEv2 footer spell "TAG" as part of
+        # "APETAGEX". If the five bytes before the marker complete that
+        # signature this is not an ID3v1 tag.
+        if size >= 133:
+            fileobj.seek(size - 133)
+            if fileobj.read(8) == b"APETAGEX":
+                return None
+        return size - 128
+    finally:
+        fileobj.seek(old_pos, 0)
+
+
 class APEv2(_CIDictProxy, Metadata):
     """APEv2(filething=None)
 
@@ -396,26 +426,34 @@ class APEv2(_CIDictProxy, Metadata):
 
     @convert_error(IOError, error)
     @loadfile(writable=True, create=True)
-    def save(self, filething=None):
-        """Save changes to a file.
+    def save(self, filething=None, *, preserve_id3v1=False):
+        """save(filething=None, *, preserve_id3v1=False)
+
+        Save changes to a file.
 
         If no filename is given, the one most recently loaded is used.
 
         Tags are always written at the end of the file, and include
         a header and a footer.
+
+        Args:
+            preserve_id3v1 (bool):
+                if True, an ID3v1 tag already present at the very end of
+                the file is kept byte for byte and the new APEv2 tag is
+                written directly before it. If no ID3v1 tag is present the
+                APEv2 tag is written at the end of the file and no ID3v1
+                tag is created. When False (the default) any trailing
+                ID3v1 tag is removed as before.
+
+                .. versionadded:: 1.48
         """
 
         fileobj = filething.fileobj
 
         data = _APEv2Data(fileobj)
 
-        if data.is_at_start:
-            delete_bytes(fileobj, data.end - data.start, data.start)
-        elif data.start is not None:
-            fileobj.seek(data.start)
-            # Delete an ID3v1 tag if present, too.
-            fileobj.truncate()
-        fileobj.seek(0, 2)
+        id3v1_offset = _find_trailing_id3v1(fileobj) if preserve_id3v1 \
+            else None
 
         tags = []
         for key, value in self.items():
@@ -445,16 +483,39 @@ class APEv2(_CIDictProxy, Metadata):
         header += struct.pack("<4I", 2000, len(tags) + 32, num_tags,
                               HAS_HEADER | IS_HEADER)
         header += b"\0" * 8
-        fileobj.write(header)
-
-        fileobj.write(tags)
 
         footer = bytearray(b"APETAGEX")
         footer += struct.pack("<4I", 2000, len(tags) + 32, num_tags,
                               HAS_HEADER)
         footer += b"\0" * 8
 
-        fileobj.write(footer)
+        blob = bytes(header) + tags + bytes(footer)
+
+        if data.is_at_start:
+            delete_bytes(fileobj, data.end - data.start, data.start)
+        elif data.start is not None:
+            if id3v1_offset is not None and data.end >= id3v1_offset:
+                # Replace only the APEv2 tag and keep the ID3v1 trailer
+                # (and anything between the APEv2 tag and it) in place.
+                delete_bytes(
+                    fileobj, id3v1_offset - data.start, data.start)
+            else:
+                fileobj.seek(data.start)
+                # Delete an ID3v1 tag if present, too.
+                fileobj.truncate()
+
+        if id3v1_offset is not None:
+            # The offset may have shifted if an APEv2 tag at the start of
+            # the file was removed. Make room in front of the ID3v1 tag
+            # and write the new APEv2 tag there, leaving the ID3v1 tag on
+            # disk byte for byte.
+            id3v1_offset = _find_trailing_id3v1(fileobj)
+            insert_bytes(fileobj, len(blob), id3v1_offset)
+            fileobj.seek(id3v1_offset)
+        else:
+            fileobj.seek(0, 2)
+
+        fileobj.write(blob)
 
     @convert_error(IOError, error)
     @loadfile(writable=True)

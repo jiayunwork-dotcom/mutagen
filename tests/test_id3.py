@@ -721,6 +721,55 @@ class TestWriteID3v1(TestCase):
         self.audio.save(v1=1)
         self.failUnlessV1()
 
+    def test_preserve_id3v1_keeps_existing_bytes(self):
+        with open(self.filename, "rb") as fileobj:
+            fileobj.seek(-128, 2)
+            original = fileobj.read(128)
+
+        # Drop TPE1 from the in-memory tag; with preservation the on-disk
+        # ID3v1 trailer must not be rewritten from this object state.
+        self.audio.delall("TPE1")
+        self.audio.save(preserve_id3v1=True)
+
+        with open(self.filename, "rb") as fileobj:
+            fileobj.seek(-128, 2)
+            self.assertEqual(fileobj.read(128), original)
+
+    def test_preserve_id3v1_takes_precedence_over_v1(self):
+        with open(self.filename, "rb") as fileobj:
+            fileobj.seek(-128, 2)
+            original = fileobj.read(128)
+
+        # Even v1=0 (remove) must not touch the preserved trailer.
+        self.audio.save(v1=0, preserve_id3v1=True)
+        with open(self.filename, "rb") as fileobj:
+            fileobj.seek(-128, 2)
+            self.assertEqual(fileobj.read(128), original)
+
+        # And v1=2 must not create a second one.
+        self.audio.save(v1=2, preserve_id3v1=True)
+        size = os.path.getsize(self.filename)
+        with open(self.filename, "rb") as fileobj:
+            fileobj.seek(-128, 2)
+            self.assertEqual(fileobj.read(128), original)
+        with open(self.filename, "rb") as fileobj:
+            fileobj.seek(size - 256)
+            self.assertNotEqual(fileobj.read(3), b"TAG")
+
+    def test_preserve_id3v1_does_not_create(self):
+        self.audio.save(v1=0)
+        self.failIfV1()
+        self.audio.save(preserve_id3v1=True)
+        self.failIfV1()
+
+    def test_preserve_id3v1_is_keyword_only(self):
+        # preserve_id3v1 follows the bare '*' separator and so can not be
+        # passed positionally.
+        import inspect
+        params = inspect.signature(ID3.save).parameters
+        self.assertTrue(params["preserve_id3v1"].kind
+                        is inspect.Parameter.KEYWORD_ONLY)
+
     def tearDown(self):
         os.unlink(self.filename)
 

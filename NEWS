@@ -1,3 +1,18 @@
+.. _release-1.48.0:
+
+1.48.0 - UNRELEASED
+-------------------
+
+* MP3: Add :meth:`mutagen.mp3.MP3.scrub_tags` to remove artist/comment
+  values across the ID3v1, ID3v2 and APEv2 tag layers of an MP3 file
+* ID3: ``ID3.save`` and ``EasyID3.save`` gained a keyword-only
+  ``preserve_id3v1`` option that keeps an existing ID3v1 trailer byte for
+  byte and never creates one
+* APEv2: ``APEv2.save`` gained a keyword-only ``preserve_id3v1`` option
+  that writes the new tag in front of an existing ID3v1 trailer instead of
+  removing it
+
+
 .. _release-1.47.0:
 
 1.47.0 - 2023-09-03

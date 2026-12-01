@@ -218,8 +218,8 @@ class ID3(ID3Tags, mutagen.Metadata):
     @convert_error(IOError, error)
     @loadfile(writable=True, create=True)
     def save(self, filething=None, v1=1, v2_version=4, v23_sep='/',
-             padding=None):
-        """save(filething=None, v1=1, v2_version=4, v23_sep='/', padding=None)
+             padding=None, *, preserve_id3v1=False):
+        """save(filething=None, v1=1, v2_version=4, v23_sep='/', padding=None, *, preserve_id3v1=False)
 
         Save changes to a file.
 
@@ -238,6 +238,15 @@ class ID3(ID3Tags, mutagen.Metadata):
                 if v2_version == 3. Defaults to '/' but if it's None
                 will be the ID3v2v2.4 null separator.
             padding (:obj:`mutagen.PaddingFunction`)
+            preserve_id3v1 (bool):
+                if True, an ID3v1 tag already present at the end of the
+                file is left untouched (its on-disk bytes are preserved
+                exactly) and no ID3v1 tag is created if none exists.
+                This takes precedence over *v1*. Note that this can leave
+                an ID3v1 tag out of sync with the ID3v2 frames written
+                here; the bytes on disk are the authoritative state.
+
+                .. versionadded:: 1.48
 
         Raises:
             mutagen.MutagenError
@@ -267,6 +276,11 @@ class ID3(ID3Tags, mutagen.Metadata):
             delete_bytes(f, old_size - new_size, new_size)
         f.seek(0)
         f.write(data)
+
+        if preserve_id3v1:
+            # Leave whatever ID3v1 bytes are on disk alone. If none is
+            # present, nothing is created.
+            return
 
         self.__save_v1(f, v1)
 

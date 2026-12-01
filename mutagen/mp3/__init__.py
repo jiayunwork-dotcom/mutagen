@@ -16,9 +16,10 @@ from mutagen.id3 import ID3FileType, delete
 from mutagen.id3._util import BitPaddedInt
 
 from ._util import XingHeader, XingHeaderError, VBRIHeader, VBRIHeaderError
+from ._scrub import scrub_tags as _scrub_tags, SCRUBBABLE_FIELDS
 
 
-__all__ = ["MP3", "Open", "delete", "MP3"]
+__all__ = ["MP3", "Open", "delete", "MP3", "SCRUBBABLE_FIELDS"]
 
 
 class error(MutagenError):
@@ -445,6 +446,50 @@ class MP3(ID3FileType):
     _Info = MPEGInfo
 
     _mimes = ["audio/mpeg", "audio/mpg", "audio/x-mpeg"]
+
+    def scrub_tags(self, fields, *, dry_run=False):
+        """scrub_tags(fields, *, dry_run=False)
+
+        Remove artist and/or comment values from every tag layer of the
+        MP3 file.
+
+        The file must have been opened from a path; it is re-read from
+        disk on every call so values removed in a previous call or by
+        another process can not be resurrected from this in-memory
+        instance. Only an ID3v2.3/ID3v2.4 tag at the start, an ID3v1 tag
+        in the final 128 bytes and an APEv2 tag at the end (or directly
+        before the ID3v1 tag) are processed. Each layer keeps its version
+        and all frames or keys that were not requested for removal, and
+        the audio bytes are never touched. No new tag layer is added.
+
+        Args:
+            fields (list[str]): names of the fields to remove. Subset of
+                ``["artist", "comment"]``; duplicates count once.
+                ``artist`` maps to the ID3v1/APEv2 ``Artist`` field and
+                the ID3v2 ``TPE1`` frame, ``comment`` to the
+                ID3v1/APEv2 ``Comment`` field and every ID3v2 ``COMM``
+                frame. APEv2 keys are matched case insensitively.
+            dry_run (bool): if True, only report what would be removed
+                without changing the file.
+
+        Returns:
+            dict: mapping of ``"id3v1"``, ``"id3v2"`` and ``"apev2"`` to
+            the sorted list of requested field names found in that layer
+            (an empty list when none matched). Original values are not
+            returned.
+
+        Raises:
+            ValueError: if *fields* is not a non-empty list of supported
+                field names.
+            mutagen.MutagenError: if the file can not be read or written,
+                a tag is corrupt or the tag layout is not one of the
+                supported ones. On failure the file bytes are restored to
+                their original state.
+
+        .. versionadded:: 1.48
+        """
+
+        return _scrub_tags(self, fields, dry_run=dry_run)
 
     @property
     def mime(self):
