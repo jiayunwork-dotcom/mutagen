@@ -19,6 +19,7 @@ for certain keys, again depending on format.
 """
 
 from mutagen._util import MutagenError
+from mutagen._budget import ReadBudgetError
 from mutagen._file import FileType, StreamInfo, File
 from mutagen._tags import Tags, Metadata, PaddingInfo
 
@@ -29,6 +30,8 @@ version_string = ".".join(map(str, version))
 """Version string."""
 
 MutagenError
+
+ReadBudgetError
 
 FileType
 

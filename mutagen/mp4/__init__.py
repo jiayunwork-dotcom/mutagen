@@ -33,6 +33,8 @@ from mutagen._constants import GENRES
 from mutagen._util import cdata, insert_bytes, DictProxy, MutagenError, \
     hashable, enum, get_size, resize_bytes, loadfile, convert_error, bchr, \
     reraise
+from mutagen._budget import ReadBudgetError, validate_max_read_bytes, \
+    budgeted_reader
 from ._atom import Atoms, Atom, AtomError
 from ._util import parse_full_atom
 from ._as_entry import AudioSampleEntry, ASEntryError
@@ -1150,7 +1152,7 @@ class MP4Info(StreamInfo):
 
 
 class MP4(FileType):
-    """MP4(filething)
+    """MP4(filething, max_read_bytes=None)
 
     An MPEG-4 audio file, probably containing AAC.
 
@@ -1158,11 +1160,15 @@ class MP4(FileType):
     Only audio ('soun') tracks will be read.
 
     Arguments:
-        filething (filething)
+        filething (filething): a path or a seekable binary stream.
+        max_read_bytes (int): optional non-negative integer capping the
+            bytes read while loading; ``None`` omits the limit. See
+            :meth:`load` for the full semantics.
 
     Attributes:
         info (`MP4Info`)
         tags (`MP4Tags`)
+        chapters (`MP4Chapters`): chapter list if present, else `None`
     """
 
     MP4Tags = MP4Tags
@@ -1171,8 +1177,60 @@ class MP4(FileType):
     _mimes = ["audio/mp4", "audio/x-m4a", "audio/mpeg4", "audio/aac"]
 
     @loadfile()
-    def load(self, filething):
-        fileobj = filething.fileobj
+    def load(self, filething, max_read_bytes=None):
+        """Load MP4 stream information, tags, covers and chapters.
+
+        Args:
+            filething (filething): a path or a seekable binary stream.
+            max_read_bytes (int): optional non-negative upper bound on the
+                number of bytes read from the source for this call.
+                ``None`` (the default) means no limit. Booleans and other
+                non-integer values raise :class:`ValueError`; negative
+                values raise :class:`ValueError`. Reads that would exceed
+                the budget raise :class:`mutagen.ReadBudgetError` before
+                reaching the source.
+
+        The parsed state (file association, stream info, tags, cover
+        artwork and chapters) is only assigned to this object after the
+        whole parse succeeded. If loading fails the previous state is
+        retained. Each call uses its own, fresh budget. A borrowed stream
+        is parsed from its beginning and its original position is restored
+        before this method returns or raises; the stream is left open.
+        """
+
+        max_read_bytes = validate_max_read_bytes(max_read_bytes)
+
+        # The loadfile decorator already updated ``self.filename``; keep
+        # the last successfully committed association so a failed reload
+        # can restore the previous file association.
+        previous_filename = getattr(self, "_mutagen_last_filename", None)
+
+        try:
+            with budgeted_reader(filething.fileobj, max_read_bytes) as fileobj:
+                # Parse into a throw-away instance of the same class first
+                # so a failure never leaves the caller's object
+                # half-updated and subclass overrides (e.g. EasyMP4Tags)
+                # are honoured.
+                parsed = type(self).__new__(type(self))
+                parsed._load_from_fileobj(fileobj)
+        except Exception:
+            self.filename = previous_filename
+            raise
+
+        # Commit the new state atomically (from the caller's point of view).
+        self.filename = filething.filename
+        self._mutagen_last_filename = filething.filename
+        self.info = parsed.info
+        self.tags = parsed.tags
+        self.chapters = parsed.chapters
+
+    def _load_from_fileobj(self, fileobj):
+        """Parse MP4 atoms and metadata from ``fileobj`` into this instance.
+
+        This is the original load implementation; it mutates the receiver,
+        so callers that need atomic reloads should invoke it on a private
+        temporary instance and commit the result afterwards.
+        """
 
         try:
             atoms = Atoms(fileobj)
@@ -1184,6 +1242,8 @@ class MP4(FileType):
             self.info.load(atoms, fileobj)
         except MP4NoTrackError:
             pass
+        except ReadBudgetError:
+            raise
         except error:
             raise
         except Exception as err:
@@ -1194,6 +1254,8 @@ class MP4(FileType):
         else:
             try:
                 self.tags = self.MP4Tags(atoms, fileobj)
+            except ReadBudgetError:
+                raise
             except error:
                 raise
             except Exception as err:
@@ -1204,6 +1266,8 @@ class MP4(FileType):
         else:
             try:
                 self.chapters = self.MP4Chapters(atoms, fileobj)
+            except ReadBudgetError:
+                raise
             except error:
                 raise
             except Exception as err:

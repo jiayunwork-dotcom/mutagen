@@ -33,6 +33,10 @@ Base Classes
 .. autoclass:: mutagen.MutagenError
 
 
+.. autoclass:: mutagen.ReadBudgetError
+    :show-inheritance:
+
+
 Internal Classes
 ~~~~~~~~~~~~~~~~
 

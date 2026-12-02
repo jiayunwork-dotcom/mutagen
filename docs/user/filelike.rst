@@ -25,6 +25,11 @@ them using a named argument which skips the type guessing.
 
 Mutagen expects the file offset to be at 0 for all file objects passed to it.
 
+When using the ``max_read_bytes`` budget (see
+:doc:`/user/read-budget`), a borrowed stream is parsed from offset zero and
+its original position is restored before the call returns or raises; the
+stream is left open.
+
 The file-like object has to implement the following interface (It's a limited
 subset of real buffered file objects and StringIO/BytesIO)
 

@@ -9,6 +9,7 @@ import warnings
 from typing import List
 
 from mutagen._util import DictMixin, loadfile
+from mutagen._budget import validate_max_read_bytes, budgeted_reader
 
 
 class FileType(DictMixin):
@@ -41,6 +42,11 @@ class FileType(DictMixin):
     _mimes = ["application/octet-stream"]
 
     def __init__(self, *args, **kwargs):
+        # Validate the optional read budget before anything is opened so
+        # that invalid values always surface as ValueError. Subclasses that
+        # do not support the argument still fail later in load().
+        validate_max_read_bytes(kwargs.get("max_read_bytes"))
+
         if not args and not kwargs:
             warnings.warn("FileType constructor requires a filename",
                           DeprecationWarning)
@@ -206,8 +212,8 @@ class StreamInfo(object):
 
 
 @loadfile(method=False)
-def File(filething, options=None, easy=False):
-    """File(filething, options=None, easy=False)
+def File(filething, options=None, easy=False, max_read_bytes=None):
+    """File(filething, options=None, easy=False, max_read_bytes=None)
 
     Guess the type of the file and try to open it.
 
@@ -224,6 +230,20 @@ def File(filething, options=None, easy=False):
         easy (bool):  If the easy wrappers should be returned if available.
             For example :class:`EasyMP3 <mp3.EasyMP3>` instead of
             :class:`MP3 <mp3.MP3>`.
+        max_read_bytes (int): Optional non-negative upper bound on the
+            number of bytes read from the source for this call.
+            ``None`` (the default) means no limit. Booleans and other
+            non-integer values raise :class:`ValueError`; negative values
+            raise :class:`ValueError`.
+
+            When a limit is given, type detection is restricted to
+            :class:`mutagen.flac.FLAC` and :class:`mutagen.mp4.MP4` and
+            ``options`` may only contain these two classes (a sequence
+            with any other class raises :class:`ValueError`). The first
+            128 bytes are still read for detection (a shorter file is
+            read up to its end) and those bytes count towards the budget.
+            Reads that would exceed the budget raise
+            :class:`mutagen.ReadBudgetError` before reaching the source.
 
     Returns:
         FileType: A FileType instance for the detected type or `None` in case
@@ -231,7 +251,15 @@ def File(filething, options=None, easy=False):
 
     Raises:
         MutagenError: in case the detected type fails to load the file.
+        ValueError: if ``max_read_bytes`` or ``options`` is invalid.
+        mutagen.ReadBudgetError: if the read budget is exceeded.
     """
+
+    max_read_bytes = validate_max_read_bytes(max_read_bytes)
+
+    if max_read_bytes is not None:
+        return _File_budgeted(
+            filething, options, easy, max_read_bytes)
 
     if options is None:
         from mutagen.asf import ASF
@@ -302,3 +330,54 @@ def File(filething, options=None, easy=False):
         return Kind(fileobj, filename=filething.filename)
     else:
         return None
+
+
+def _File_budgeted(filething, options, easy, max_read_bytes):
+    """Budgeted variant of :func:`File` restricted to FLAC and MP4."""
+
+    # Imported lazily to keep the default import behaviour unchanged and
+    # to avoid an import cycle.
+    from mutagen.flac import FLAC
+    from mutagen.mp4 import MP4
+
+    if options is None:
+        options = [FLAC, MP4]
+    else:
+        try:
+            options = list(options)
+        except TypeError:
+            raise ValueError(
+                "options must be a sequence of FileType classes when "
+                "max_read_bytes is set")
+        for Kind in options:
+            if Kind is not FLAC and Kind is not MP4:
+                raise ValueError(
+                    "when max_read_bytes is set, options may only contain "
+                    "mutagen.flac.FLAC and mutagen.mp4.MP4, got %r"
+                    % (Kind,))
+
+    if not options:
+        return None
+
+    fileobj = filething.fileobj
+
+    with budgeted_reader(fileobj, max_read_bytes) as reader:
+        try:
+            header = reader.read(128)
+        except IOError:
+            header = b""
+
+        # Sort by name after score, mirroring the unbounded File path.
+        results = [(Kind.score(filething.name, reader, header), Kind.__name__)
+                   for Kind in options]
+
+        results = list(zip(results, options))
+        results.sort()
+        (score, name), Kind = results[-1]
+        if score > 0:
+            reader.seek(0, 0)
+            # Reuse the same budgeted, caching reader so the detection
+            # prefix and the parser share one quota and one cache.
+            return Kind(reader, filename=filething.filename)
+        else:
+            return None

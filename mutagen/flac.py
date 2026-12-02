@@ -28,6 +28,7 @@ import mutagen
 
 from mutagen._util import resize_bytes, MutagenError, get_size, loadfile, \
     convert_error, bchr, endswith
+from mutagen._budget import validate_max_read_bytes, budgeted_reader
 from mutagen._tags import PaddingInfo
 from mutagen.id3._util import BitPaddedInt
 from functools import reduce
@@ -670,12 +671,15 @@ class Padding(MetadataBlock):
 
 
 class FLAC(mutagen.FileType):
-    """FLAC(filething)
+    """FLAC(filething, max_read_bytes=None)
 
     A FLAC audio file.
 
     Args:
-        filething (filething)
+        filething (filething): a path or a seekable binary stream.
+        max_read_bytes (int): optional non-negative integer capping the
+            bytes read while loading; ``None`` omits the limit. See
+            :meth:`load` for the full semantics.
 
     Attributes:
         cuesheet (`CueSheet`): if any or `None`
@@ -780,10 +784,61 @@ class FLAC(mutagen.FileType):
 
     @convert_error(IOError, error)
     @loadfile()
-    def load(self, filething):
-        """Load file information from a filename."""
+    def load(self, filething, max_read_bytes=None):
+        """Load file information from a filename or file-like object.
 
-        fileobj = filething.fileobj
+        Args:
+            filething (filething): a path or a seekable binary stream.
+            max_read_bytes (int): optional non-negative upper bound on the
+                number of bytes read from the source for this call.
+                ``None`` (the default) means no limit. Booleans and other
+                non-integer values raise :class:`ValueError`; negative
+                values raise :class:`ValueError`. Reads that would exceed
+                the budget raise :class:`mutagen.ReadBudgetError` before
+                reaching the source.
+
+        The parsed state (file association, stream info, tags, cue sheet,
+        seek table and pictures) is only assigned to this object after the
+        whole parse succeeded. If loading fails the previous state is
+        retained. Each call uses its own, fresh budget. A borrowed stream
+        is parsed from its beginning and its original position is restored
+        before this method returns or raises; the stream is left open.
+        """
+
+        max_read_bytes = validate_max_read_bytes(max_read_bytes)
+
+        # The loadfile decorator already updated ``self.filename``; keep
+        # the last successfully committed association so a failed reload
+        # can restore the previous file association.
+        previous_filename = getattr(self, "_mutagen_last_filename", None)
+
+        try:
+            with budgeted_reader(filething.fileobj, max_read_bytes) as fileobj:
+                # Parse into a throw-away instance of the same class first
+                # so a failure never leaves the caller's object
+                # half-updated and subclass overrides (e.g. tag classes)
+                # are honoured.
+                parsed = type(self).__new__(type(self))
+                parsed._load_from_fileobj(fileobj, filething.name)
+        except Exception:
+            self.filename = previous_filename
+            raise
+
+        # Commit the new state atomically (from the caller's point of view).
+        self.filename = filething.filename
+        self._mutagen_last_filename = filething.filename
+        self.metadata_blocks = parsed.metadata_blocks
+        self.tags = parsed.tags
+        self.cuesheet = parsed.cuesheet
+        self.seektable = parsed.seektable
+
+    def _load_from_fileobj(self, fileobj, name):
+        """Parse FLAC metadata from ``fileobj`` into this instance.
+
+        This is the original load implementation; it mutates the receiver,
+        so callers that need atomic reloads should invoke it on a private
+        temporary instance and commit the result afterwards.
+        """
 
         self.metadata_blocks = []
         self.tags = None
@@ -791,7 +846,7 @@ class FLAC(mutagen.FileType):
         self.seektable = None
 
         fileobj = StrictFileObject(fileobj)
-        self.__check_header(fileobj, filething.name)
+        self.__check_header(fileobj, name)
         while self.__read_metadata_block(fileobj):
             pass
 

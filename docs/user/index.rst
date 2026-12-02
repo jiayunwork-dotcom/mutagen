@@ -9,6 +9,7 @@ User Guide
     gettingstarted
     classes
     filelike
+    read-budget
     padding
 
     id3

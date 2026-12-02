@@ -3,6 +3,16 @@
 1.48.0 - UNRELEASED
 -------------------
 
+* File, FLAC, MP4: Added a ``max_read_bytes`` keyword argument to
+  :func:`mutagen.File`, :class:`mutagen.flac.FLAC`, :class:`mutagen.mp4.MP4`
+  and the ``load()`` methods of the FLAC and MP4 classes to limit the
+  number of bytes read from a path or seekable binary stream while parsing.
+  Invalid values (booleans, non-integers, negative integers) raise
+  :class:`ValueError`; a read that would exceed the budget raises the new
+  :class:`mutagen.ReadBudgetError` (a :class:`mutagen.MutagenError`
+  subclass) before reaching the source. Budgeted ``File`` detection is
+  restricted to FLAC and MP4, detection bytes share the parse budget and
+  are cached for reuse, and failed reloads keep the previous object state
 * MP3: Add :meth:`mutagen.mp3.MP3.scrub_tags` to remove artist/comment
   values across the ID3v1, ID3v2 and APEv2 tag layers of an MP3 file
 * ID3: ``ID3.save`` and ``EasyID3.save`` gained a keyword-only
